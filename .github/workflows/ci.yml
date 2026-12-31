@@ -24,7 +24,8 @@ jobs:
       - uses: ruby/setup-ruby@34b365e1e32b15356c6b9ac5c747c8bcfc9ffd5b # v1
         with:
           ruby-version: ${{ github.event_name == 'schedule' && '4.0' || '4.1' }}
-      - run: set -o pipefail; ruby --enable-frozen-string-literal -Ilib test/spin_reel_test.rb | diff test/spin_reel_test.expected -
+      - run: bundle install --quiet
+      - run: set -o pipefail; bundle exec ruby --enable-frozen-string-literal -Ilib test/spin_reel_test.rb | diff test/spin_reel_test.expected -
 
   verify:
     name: Verify (${{ matrix.os }})
@@ -47,8 +48,10 @@ jobs:
           checkout: true
           command: ""
 
-      - name: Install rbs
-        run: gem install --no-document rbs
+      - name: Install dependencies
+        run: |
+          gem install --no-document rbs
+          bundle install --quiet
 
       - name: Print toolchain versions
         run: |
@@ -63,9 +66,7 @@ jobs:
           ./bin/verify --index
 
       - name: Check strict mode
-        run: |
-          bundle install --quiet
-          bin/strict
+        run: bin/strict
 
   upstream-master:
     name: Track upstream matz/spinel master (non-blocking)
@@ -86,7 +87,9 @@ jobs:
           make deps
           make -j"$(nproc)"
           echo "${HOME}/spinel-master/bin" >> "${GITHUB_PATH}"
-      - run: gem install --no-document rbs
+      - run: |
+          gem install --no-document rbs
+          bundle install --quiet
       - name: Verify against upstream master
         run: |
           spinel --version

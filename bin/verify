@@ -221,15 +221,42 @@ end
 def consumer_script(require_spelling, const_name)
   <<~RUBY
     require "#{require_spelling}"
+    require "json"
+    require "net/http"
+    require "tmpdir"
     puts "version=\#{#{const_name}::VERSION}"
-    puts "ascii=\#{#{const_name}.label("ruby")}"
-    puts "unicode=\#{#{const_name}.label("ルビー ruby")}"
-    puts "tags=\#{#{const_name}.join_tags(["ruby", "", "ルビー", nil, "native"])}"
-    begin
-      #{const_name}.label("   ")
-      puts "blank_error=missed"
-    rescue ArgumentError => e
-      puts "blank_error=\#{e.message}"
+    Dir.mktmpdir("spin-reel-consumer-") do |dir|
+      cassette = File.join(dir, "demo.json")
+      File.write(cassette, JSON.pretty_generate({
+        "format" => "spin-reel/1",
+        "interactions" => [{
+          "request" => {
+            "method" => "get",
+            "uri" => "https://api.example.test/v1/hello",
+            "headers" => {},
+            "body" => "",
+            "body_encoding" => "utf-8"
+          },
+          "response" => {
+            "status" => 200,
+            "reason" => "OK",
+            "headers" => { "content-type" => ["text/plain"] },
+            "body" => "hello from cassette",
+            "body_encoding" => "utf-8"
+          }
+        }]
+      }))
+      reel = #{const_name}.new(cassette_dir: dir, record: :none)
+      reel.use_cassette("demo") do
+        res = Net::HTTP.get_response(URI("https://api.example.test/v1/hello"))
+        puts "replay=\#{res.code} \#{res.body}"
+      end
+      begin
+        reel.use_cassette("demo") { Net::HTTP.get(URI("https://api.example.test/v1/other")) }
+        puts "unhandled=missed"
+      rescue #{const_name}::UnhandledRequestError
+        puts "unhandled=raised"
+      end
     end
   RUBY
 end
@@ -264,7 +291,7 @@ expected_out = File.read(expected_file)
 behavioral_failures = []
 
 # 1. Direct CRuby parity check against test/*.expected
-cruby_out, = run_cmd(["ruby", "-Ilib", test_file], label: "CRuby direct test", stage: "behavior", options:)
+cruby_out, = run_cmd(["bundle", "exec", "ruby", "-Ilib", test_file], label: "CRuby direct test", stage: "behavior", options:)
 if cruby_out == expected_out
   $behavior_checks << { "name" => "cruby-direct-test", "status" => "pass", "detail" => "matches #{File.basename(expected_file)}" }
   puts "PASS [1/5] CRuby direct test matches #{File.basename(expected_file)}"
@@ -272,7 +299,6 @@ else
   diff_msg = "CRuby direct test output mismatch: #{CompatReport.first_diff_line(expected_out, cruby_out)}"
   $behavior_checks << { "name" => "cruby-direct-test", "status" => "fail", "detail" => diff_msg }
   if options[:report_path]
-    # Keep running compile & load checks so the report separates compile/load from behavior.
     behavioral_failures << diff_msg
   else
     fail_verify("CRuby direct test output mismatch!\nExpected:\n#{expected_out}\nActual:\n#{cruby_out}", options:)
@@ -322,7 +348,8 @@ end
 run_cmd(["rbs", "-I", "sig", "validate"], label: "rbs validate", stage: "load", options:)
 rbs_test_bin = File.join(ROOT, "build", "test", "#{pkg[:require_name]}_test_rbs")
 FileUtils.mkdir_p(File.dirname(rbs_test_bin))
-run_cmd(["spinel", "--strict-require", "--rbs", "sig", "--strict-rbs", "--cc=#{ENV.fetch("CC", "cc")} -DSP_RBS_CHECK",
+spin_flags, = run_cmd(%w[spin flags], label: "spin flags", stage: "compile", options:)
+run_cmd(["spinel", *spin_flags.split, "--rbs", "sig", "--strict-rbs", "--cc=#{ENV.fetch("CC", "cc")} -DSP_RBS_CHECK",
          "-I", "lib", test_file, "-o", rbs_test_bin],
   label: "spinel --rbs sig --strict-rbs (test)", stage: "compile", options:)
 $compile_checks << { "name" => "rbs-test-compile", "status" => "pass", "detail" => "compiled #{File.basename(rbs_test_bin)} with sig/" }
@@ -352,7 +379,7 @@ Dir.mktmpdir("spin-gem-verify-") do |tmp|
   FileUtils.mkdir_p(gem_home)
   iso_env = {
     "GEM_HOME" => gem_home,
-    "GEM_PATH" => gem_home,
+    "GEM_PATH" => [gem_home, *Gem.path].join(File::PATH_SEPARATOR),
     "BUNDLE_GEMFILE" => nil,
     "RUBYOPT" => nil
   }
@@ -395,10 +422,10 @@ Dir.mktmpdir("spin-gem-verify-") do |tmp|
     ver = #{pkg[:const_name]}::VERSION
     raise "Expected version #{pkg[:version]}, got \#{ver}" unless ver == "#{pkg[:version]}"
     oid1 = #{pkg[:const_name]}.object_id
-    c1 = #{pkg[:const_name]}.init_count
+    c1 = $LOADED_FEATURES.count { |f| f.end_with?("/lib/#{pkg[:require_name]}.rb") }
     require "#{pkg[:require_name]}"
     oid2 = #{pkg[:const_name]}.object_id
-    c2 = #{pkg[:const_name]}.init_count
+    c2 = $LOADED_FEATURES.count { |f| f.end_with?("/lib/#{pkg[:require_name]}.rb") }
     raise "Expected same module object" unless oid1 == oid2
     raise "Expected single initialization (1), got \#{c1} -> \#{c2}" unless c1 == 1 && c2 == 1
   RUBY
@@ -412,10 +439,10 @@ Dir.mktmpdir("spin-gem-verify-") do |tmp|
     require "bundler/setup"
     require "#{pkg[:require_name]}"
     oid1 = #{pkg[:const_name]}.object_id
-    c1 = #{pkg[:const_name]}.init_count
+    c1 = $LOADED_FEATURES.count { |f| f.end_with?("/lib/#{pkg[:require_name]}.rb") }
     require "#{pkg[:gem_name]}"
     oid2 = #{pkg[:const_name]}.object_id
-    c2 = #{pkg[:const_name]}.init_count
+    c2 = $LOADED_FEATURES.count { |f| f.end_with?("/lib/#{pkg[:require_name]}.rb") }
     raise "Expected same module object" unless oid1 == oid2
     raise "Expected single initialization (1), got \#{c1} -> \#{c2}" unless c1 == 1 && c2 == 1
   RUBY
