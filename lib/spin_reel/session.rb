@@ -61,6 +61,8 @@ module SpinReel
 
     def remaining_count = @lock.synchronize { @used.count(false) }
 
+    def nearest_mismatch_detail(scrubbed_req, matcher) = @lock.synchronize { build_nearest_mismatch(scrubbed_req, matcher) }
+
     private
 
     def find_matching_index(scrubbed_req, matcher)
@@ -74,11 +76,131 @@ module SpinReel
       end
       nil
     end
+
+    def build_nearest_mismatch(scrubbed_req, matcher)
+      best_req = nil
+      best_reasons = []
+      @interactions.length.times do |idx|
+        req = unused_request_at(idx)
+        next if req.nil?
+
+        reasons = matcher.mismatch_reasons(scrubbed_req, req)
+        if best_req.nil? || reasons.length < best_reasons.length
+          best_req = req
+          best_reasons = reasons
+        end
+      end
+      best_req.nil? ? nil : format_nearest_mismatch(best_req, best_reasons)
+    end
+
+    def unused_request_at(idx)
+      return nil if @used[idx]
+
+      entry = @interactions[idx]
+      entry.is_a?(Interaction) ? entry.request : nil # strict: allow boxed Array[Interaction]
+    end
+
+    def format_nearest_mismatch(req, reasons)
+      lines = ["Nearest unused interaction: #{req.method.upcase} #{req.uri}"]
+      reasons.each { |reason| lines << "  - #{reason}" }
+      lines.join("\n")
+    end
+  end
+
+  # Coordinates a single reusable SpinTrap dispatcher stub and thread-scoped session stacks.
+  class Dispatcher
+    PROBE_URI = "http://spin-reel.probe.invalid/"
+
+    def initialize
+      @lock = Mutex.new
+      @thread_ids = []
+      @sessions = []
+      @stub = nil
+      @probing = false
+    end
+
+    def push(session)
+      tid = Thread.current.object_id
+      @lock.synchronize do
+        @thread_ids << tid
+        @sessions << session
+      end
+      ensure_hook_installed
+      nil
+    end
+
+    def pop(session)
+      @lock.synchronize do
+        idx = @sessions.length - 1
+        while idx >= 0
+          if @sessions[idx].equal?(session) # strict: allow boxed Array[Session]
+            @thread_ids.delete_at(idx)
+            @sessions.delete_at(idx)
+            return nil
+          end
+          idx -= 1
+        end
+      end
+      nil
+    end
+
+    def current_session
+      tid = Thread.current.object_id
+      @lock.synchronize { find_thread_session(tid) || last_session }
+    end
+
+    def active_for_request? = @probing || !current_session.nil?
+
+    def dispatch(trap_request)
+      session = current_session
+      raise Error, "no active SpinReel session" if session.nil?
+
+      session.handle(trap_request)
+    end
+
+    private
+
+    def find_thread_session(tid)
+      idx = @thread_ids.length - 1
+      while idx >= 0
+        if @thread_ids[idx] == tid
+          entry = @sessions[idx]
+          return entry if entry.is_a?(Session) # strict: allow boxed Array[Session]
+        end
+        idx -= 1
+      end
+      nil
+    end
+
+    def last_session
+      entry = @sessions[-1]
+      entry.is_a?(Session) ? entry : nil # strict: allow boxed Array[Session]
+    end
+
+    def ensure_hook_installed
+      return nil if hook_is_topmost?
+
+      @stub = SpinTrap.stub_request(:any, SpinTrap.prefix("http"))
+        .with { |_req| active_for_request? }
+        .to_return { |req| dispatch(req) }
+      nil
+    end
+
+    def hook_is_topmost?
+      return false if @stub.nil?
+
+      @probing = true
+      matched = SpinTrap.registry.match_stub(SpinTrap::Request.new(method: :get, uri: PROBE_URI))
+      matched.equal?(@stub)
+    ensure
+      @probing = false
+    end
   end
 
   # Active cassette playback and recording session wired into SpinTrap.
   class Session
     RECORD_MODES = %i[none once new_episodes all].freeze
+    DISPATCHER = Dispatcher.new
 
     attr_reader :path, :record_mode
 
@@ -92,7 +214,6 @@ module SpinReel
       @can_record = compute_recording_allowed(existed)
       @tape = CassetteTape.new
       @store.load_into(@path, @tape) if existed && @record_mode != :all
-      @active = false
     end
 
     def run
@@ -100,13 +221,12 @@ module SpinReel
 
       was_enabled = SpinTrap.enabled?
       SpinTrap.enable!
-      @active = true
-      install_hook
+      DISPATCHER.push(self)
       result = yield
       save_if_dirty
       result
     ensure
-      @active = false
+      DISPATCHER.pop(self)
       SpinTrap.disable! unless was_enabled
     end
 
@@ -115,7 +235,7 @@ module SpinReel
       replayed = @record_mode == :all ? nil : @tape.claim(scrubbed_req, @matcher)
       return response_spec(replayed) unless replayed.nil?
 
-      raise UnhandledRequestError, format_unhandled_error(trap_request) unless @can_record
+      raise UnhandledRequestError, format_unhandled_error(trap_request, scrubbed_req) unless @can_record
 
       live_response = Recorder.record(trap_request)
       record_interaction(scrubbed_req, live_response)
@@ -136,13 +256,6 @@ module SpinReel
       return !existed if @record_mode == :once
 
       false
-    end
-
-    def install_hook
-      SpinTrap.stub_request(:any, SpinTrap.prefix("http"))
-        .with { |_req| @active }
-        .to_return { |req| handle(req) }
-      nil
     end
 
     def build_scrubbed_request(trap_request)
@@ -185,9 +298,11 @@ module SpinReel
       }
     end
 
-    def format_unhandled_error(trap_request)
-      "Unhandled HTTP request #{trap_request.signature} for cassette #{@path} " \
-        "(record: :#{@record_mode}, remaining interactions: #{@tape.remaining_count})" # strict: allow SpinTrap::Request#signature
+    def format_unhandled_error(trap_request, scrubbed_req)
+      header = "Unhandled HTTP request #{trap_request.signature} for cassette #{@path} " \
+               "(record: :#{@record_mode}, remaining interactions: #{@tape.remaining_count})" # strict: allow SpinTrap::Request#signature
+      detail = @tape.nearest_mismatch_detail(scrubbed_req, @matcher)
+      detail.nil? ? header : "#{header}\n#{detail}"
     end
   end
 end

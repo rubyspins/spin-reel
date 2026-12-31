@@ -49,11 +49,21 @@ module SpinReel
         "format" => FORMAT_VERSION,
         "interactions" => serialized
       }
-      File.write(path, "#{JSON.pretty_generate(payload)}\n")
+      atomic_write(path, "#{JSON.pretty_generate(payload)}\n")
       path
     end
 
     private
+
+    def atomic_write(path, content)
+      tmp_path = "#{path}.tmp.#{Process.pid}.#{Thread.current.object_id}"
+      File.write(tmp_path, content)
+      File.rename(tmp_path, path)
+      nil
+    rescue StandardError
+      File.delete(tmp_path) if tmp_path && File.exist?(tmp_path)
+      raise
+    end
 
     def validate_name(name)
       raise ArgumentError, "cassette name must be a non-empty String" unless name.is_a?(String) && !name.strip.empty?

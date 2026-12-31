@@ -65,6 +65,15 @@ module SpinReel
 
     def matches?(actual, recorded) = @criteria.all? { |criterion| criterion_matches?(criterion, actual, recorded) }
 
+    def mismatch_reasons(actual, recorded)
+      reasons = []
+      @criteria.each do |criterion|
+        reason = criterion_mismatch(criterion, actual, recorded)
+        reasons << reason unless reason.nil?
+      end
+      reasons
+    end
+
     private
 
     def normalize_criteria(raw)
@@ -81,23 +90,63 @@ module SpinReel
       out
     end
 
-    def criterion_matches?(criterion, actual, recorded)
+    def criterion_matches?(criterion, actual, recorded) = criterion_mismatch(criterion, actual, recorded).nil?
+
+    def criterion_mismatch(criterion, actual, recorded)
       case criterion
-      when :method then actual.method == recorded.method
-      when :uri then actual.uri == recorded.uri
-      when :headers then actual.headers == recorded.headers
-      when :body then actual.body == recorded.body
-      else uri_part_matches?(criterion, actual.uri, recorded.uri)
+      when :method then diff_str("method", recorded.method, actual.method)
+      when :uri then diff_str("uri", recorded.uri, actual.uri)
+      when :headers then diff_headers(recorded.headers, actual.headers)
+      when :body then diff_body(recorded.body, actual.body)
+      else uri_part_mismatch(criterion, actual.uri, recorded.uri)
       end
     end
 
-    def uri_part_matches?(criterion, actual_uri, recorded_uri)
+    def diff_headers(expected, actual)
+      return nil if actual == expected
+
+      "headers: expected #{format_headers(expected)}, got #{format_headers(actual)}"
+    end
+
+    def diff_body(expected, actual)
+      return nil if actual == expected
+
+      "body: expected #{format_body(expected)}, got #{format_body(actual)}"
+    end
+
+    def uri_part_mismatch(criterion, actual_uri, recorded_uri)
       case criterion
-      when :host then ParsedUri.parse(actual_uri).host == ParsedUri.parse(recorded_uri).host
-      when :path then ParsedUri.parse(actual_uri).path == ParsedUri.parse(recorded_uri).path
-      when :query then normalized_query(actual_uri) == normalized_query(recorded_uri)
-      else false
+      when :host then diff_str("host", ParsedUri.parse(recorded_uri).host, ParsedUri.parse(actual_uri).host)
+      when :path then diff_str("path", ParsedUri.parse(recorded_uri).path, ParsedUri.parse(actual_uri).path)
+      when :query then diff_query(recorded_uri, actual_uri)
+      else "unknown criterion: #{criterion}"
       end
+    end
+
+    def diff_str(label, expected, actual)
+      return nil if actual == expected
+
+      "#{label}: expected #{expected.inspect}, got #{actual.inspect}"
+    end
+
+    def diff_query(recorded_uri, actual_uri)
+      expected = normalized_query(recorded_uri)
+      actual = normalized_query(actual_uri)
+      return nil if actual == expected
+
+      "query: expected #{ParsedUri.parse(recorded_uri).query.inspect}, got #{ParsedUri.parse(actual_uri).query.inspect}"
+    end
+
+    def format_headers(headers)
+      pairs = headers.keys.sort.map { |k| "#{k.inspect} => #{headers[k].inspect}" }
+      "{#{pairs.join(", ")}}"
+    end
+
+    def format_body(bytes)
+      utf8 = bytes.dup.force_encoding(Encoding::UTF_8)
+      return utf8.inspect if utf8.valid_encoding? && !bytes.include?("\x00".b)
+
+      "<binary #{bytes.bytesize} bytes>"
     end
 
     def normalized_query(uri_string)

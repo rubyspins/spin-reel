@@ -307,4 +307,76 @@ Dir.mktmpdir("spin-reel-test-") do |dir|
     }]
   }))
   puts "bad_b64=#{refusal { reel.use_cassette("bad_b64") { nil } }.start_with?("SpinReel::CassetteFormatError:")}"
+
+  # 9. Nearest-mismatch diagnostic diff in UnhandledRequestError
+  begin
+    reel.use_cassette("stripe/charges", record: :none, match_requests_on: %i[method uri body]) do
+      Net::HTTP.post(URI("http://127.0.0.1:#{port1}/v1/charges"), '{"amount":999}')
+    end
+    puts "diag_diff=missed"
+  rescue SpinReel::UnhandledRequestError => e
+    has_nearest = e.message.include?("Nearest unused interaction: POST http://127.0.0.1:#{port1}/v1/charges")
+    has_body_diff = e.message.include?("body: expected") && e.message.include?("999")
+    puts "diag_diff=nearest:#{has_nearest} body:#{has_body_diff}"
+  end
+
+  # 10. Atomic write leaves no temp files behind
+  leftover_tmps = Dir.glob(File.join(dir, "**", "*.tmp.*"))
+  puts "atomic_no_tmps=#{leftover_tmps.empty?}"
+
+  # 11. PUT, PATCH, DELETE, HEAD recording and replay
+  verb_resps = [
+    "HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\nput",
+    "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\npatch",
+    "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n",
+    "HTTP/1.1 200 OK\r\nX-Head: yes\r\nContent-Length: 99\r\nConnection: close\r\n\r\n"
+  ]
+  srv10, port10, th10 = serve_once(verb_resps)
+  reel.use_cassette("verbs/all", record: :once) do
+    Net::HTTP.start("127.0.0.1", port10) do |http|
+      http.put("/item/1", "a")
+      http.patch("/item/1", "b")
+      http.delete("/item/1")
+      http.head("/item/1")
+    end
+  end
+  th10.join
+  srv10.close
+
+  reel.use_cassette("verbs/all", record: :none) do
+    Net::HTTP.start("127.0.0.1", port10) do |http|
+      r_put = http.put("/item/1", "a")
+      r_patch = http.patch("/item/1", "b")
+      r_del = http.delete("/item/1")
+      r_head = http.head("/item/1")
+      puts "verbs=#{r_put.body},#{r_patch.body},#{r_del.code},#{r_head.code}:#{r_head["x-head"]}"
+    end
+  end
+
+  # 12. ParsedUri edge cases (IPv6, userinfo, fragment, empty path, placeholder)
+  u_ipv6 = SpinReel::ParsedUri.parse("http://user:pass@[::1]:8080/api/<TOKEN>?x=1#frag")
+  u_bare = SpinReel::ParsedUri.parse("https://Example.COM")
+  puts "parsed_ipv6=#{u_ipv6.host}|#{u_ipv6.path}|#{u_ipv6.query}"
+  puts "parsed_bare=#{u_bare.host}|#{u_bare.path}|#{u_bare.query}"
+
+  # 13. Reusable dispatcher across 20 sequential cassettes and 2-thread isolated replay
+  20.times do
+    reel.use_cassette("assets/logo", record: :none) do
+      res = Net::HTTP.get_response(URI("http://127.0.0.1:#{port2}/logo.png"))
+      raise "unexpected #{res.code}" unless res.code == "200"
+    end
+  end
+  puts "reusable_20=ok"
+
+  t_a = Thread.new do
+    reel.use_cassette("stripe/charges", record: :none) do
+      Net::HTTP.get_response(URI("http://127.0.0.1:#{port1}/v1/profile")).code
+    end
+  end
+  t_b = Thread.new do
+    reel.use_cassette("assets/logo", record: :none) do
+      Net::HTTP.get_response(URI("http://127.0.0.1:#{port2}/logo.png")).code
+    end
+  end
+  puts "concurrent_threads=#{t_a.value},#{t_b.value}"
 end

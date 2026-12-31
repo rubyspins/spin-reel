@@ -38,3 +38,10 @@ guard_no_block=ArgumentError: use_cassette requires a block
 bad_json=true
 bad_ver=true
 bad_b64=true
+diag_diff=nearest:true body:true
+atomic_no_tmps=true
+verbs=put,patch,204,200:yes
+parsed_ipv6=::1|/api/<TOKEN>|x=1
+parsed_bare=example.com|/|
+reusable_20=ok
+concurrent_threads=200,200

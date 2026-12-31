@@ -127,6 +127,7 @@ module SpinReel
 
     private
 
+    def atomic_write: (String path, String content) -> nil
     def validate_name: (String name) -> Array[String]
     def validate_segments: (Array[String] segments, String name) -> nil
     def invalid_segment?: (String segment) -> bool
@@ -155,12 +156,20 @@ module SpinReel
 
     def initialize: (?Array[Symbol | String] criteria) -> void
     def matches?: (RecordedRequest actual, RecordedRequest recorded) -> bool
+    def mismatch_reasons: (RecordedRequest actual, RecordedRequest recorded) -> Array[String]
 
     private
 
     def normalize_criteria: (Array[Symbol | String] raw) -> Array[Symbol]
     def criterion_matches?: (Symbol criterion, RecordedRequest actual, RecordedRequest recorded) -> bool
-    def uri_part_matches?: (Symbol criterion, String actual_uri, String recorded_uri) -> bool
+    def criterion_mismatch: (Symbol criterion, RecordedRequest actual, RecordedRequest recorded) -> String?
+    def uri_part_mismatch: (Symbol criterion, String actual_uri, String recorded_uri) -> String?
+    def diff_str: (String label, String expected, String actual) -> String?
+    def diff_headers: (Hash[String, String] expected, Hash[String, String] actual) -> String?
+    def diff_body: (String expected, String actual) -> String?
+    def diff_query: (String recorded_uri, String actual_uri) -> String?
+    def format_headers: (Hash[String, String] headers) -> String
+    def format_body: (String bytes) -> String
     def normalized_query: (String uri_string) -> Array[String]
     def decode_query: (String raw_query) -> Array[Array[String]]
   end
@@ -191,14 +200,40 @@ module SpinReel
     def dirty?: () -> bool
     def serialized_interactions: () -> Array[Hash[String, untyped]]
     def remaining_count: () -> Integer
+    def nearest_mismatch_detail: (RecordedRequest scrubbed_req, Matcher matcher) -> String?
 
     private
 
     def find_matching_index: (RecordedRequest scrubbed_req, Matcher matcher) -> Integer?
+    def build_nearest_mismatch: (RecordedRequest scrubbed_req, Matcher matcher) -> String?
+    def unused_request_at: (Integer idx) -> RecordedRequest?
+    def format_nearest_mismatch: (RecordedRequest req, Array[String] reasons) -> String
+  end
+
+  class Dispatcher
+    PROBE_URI: String
+
+    @thread_ids: Array[Integer]
+    @stub: untyped
+
+    def initialize: () -> void
+    def push: (Session session) -> nil
+    def pop: (Session session) -> nil
+    def current_session: () -> Session?
+    def active_for_request?: () -> bool
+    def dispatch: (untyped trap_request) -> Hash[Symbol, untyped]
+
+    private
+
+    def find_thread_session: (Integer tid) -> Session?
+    def last_session: () -> Session?
+    def ensure_hook_installed: () -> nil
+    def hook_is_topmost?: () -> bool
   end
 
   class Session
     RECORD_MODES: Array[Symbol]
+    DISPATCHER: Dispatcher
 
     @store: CassetteStore
     @matcher: Matcher
@@ -216,13 +251,12 @@ module SpinReel
 
     def normalize_record_mode: (Symbol | String value) -> Symbol
     def compute_recording_allowed: (bool existed) -> bool
-    def install_hook: () -> nil
     def build_scrubbed_request: (untyped trap_request) -> RecordedRequest
     def build_scrubbed_response: (RecordedResponse live_response) -> RecordedResponse
     def record_interaction: (RecordedRequest scrubbed_req, RecordedResponse live_response) -> nil
     def save_if_dirty: () -> nil
     def response_spec: (RecordedResponse response) -> Hash[Symbol, untyped]
-    def format_unhandled_error: (untyped trap_request) -> String
+    def format_unhandled_error: (untyped trap_request, RecordedRequest scrubbed_req) -> String
   end
 
   class Reel
