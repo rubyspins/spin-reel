@@ -1,4 +1,3 @@
-# frozen_string_literal: true
 # strict: true
 
 require "net/http"
@@ -8,14 +7,14 @@ require_relative "errors"
 require_relative "interaction"
 
 module SpinReel
-  # Executes real outbound Net::HTTP requests while SpinTrap is temporarily paused.
+  # Sends a request for real on a connection of its own, while SpinTrap still blocks the rest.
   module Recorder
-    RECORD_LOCK = Mutex.new
-    SKIP_REQUEST_HEADERS = %w[host content-length transfer-encoding connection].freeze
+    # Without accept-encoding, Net::HTTP asks for a compressed body itself and unpacks it, so secrets in it are found.
+    SKIP_REQUEST_HEADERS = %w[host content-length transfer-encoding connection accept-encoding].freeze
     SKIP_RESPONSE_HEADERS = %w[transfer-encoding].freeze
 
     def self.record(trap_request)
-      res = perform_unlocked_http(trap_request)
+      res = execute_request(trap_request)
       RecordedResponse.new(
         status: res.code.to_i,
         reason: (res.message || "").to_s,
@@ -24,19 +23,6 @@ module SpinReel
       )
     end
 
-    def self.perform_unlocked_http(trap_request)
-      RECORD_LOCK.synchronize do
-        was_enabled = SpinTrap.enabled?
-        SpinTrap.disable!
-        begin
-          execute_request(trap_request)
-        ensure
-          SpinTrap.enable! if was_enabled
-        end
-      end
-    end
-    private_class_method :perform_unlocked_http
-
     def self.execute_request(trap_request)
       uri = URI.parse(trap_request.uri_string)
       scheme = uri.scheme.to_s.downcase # strict: allow URI subclass method
@@ -44,6 +30,7 @@ module SpinReel
       port = uri.port.to_i # strict: allow URI subclass method
       http = Net::HTTP.new(host, port)
       http.use_ssl = (scheme == "https")
+      SpinTrap.let_through(http)
       net_req = build_net_request(trap_request, request_target(uri))
       http.start { |conn| conn.request(net_req) }
     end

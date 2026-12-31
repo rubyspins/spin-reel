@@ -1,4 +1,3 @@
-# frozen_string_literal: true
 # strict: true
 
 require "spin_trap"
@@ -115,13 +114,17 @@ module SpinReel
       @lock = Mutex.new
       @thread_ids = []
       @sessions = []
+      @was_enabled = true
+      @hook_lock = Mutex.new
       @stub = nil
-      @probing = false
+      @probing_thread = 0
     end
 
     def push(session)
       tid = Thread.current.object_id
       @lock.synchronize do
+        @was_enabled = SpinTrap.enabled? if @sessions.empty?
+        SpinTrap.enable!
         @thread_ids << tid
         @sessions << session
       end
@@ -129,17 +132,15 @@ module SpinReel
       nil
     end
 
+    # SpinTrap goes back to how it was only after the last cassette: threads share it.
     def pop(session)
       @lock.synchronize do
-        idx = @sessions.length - 1
-        while idx >= 0
-          if @sessions[idx].equal?(session) # strict: allow boxed Array[Session]
-            @thread_ids.delete_at(idx)
-            @sessions.delete_at(idx)
-            return nil
-          end
-          idx -= 1
-        end
+        idx = @sessions.rindex { |entry| entry.equal?(session) } # strict: allow boxed Array[Session]
+        next if idx.nil?
+
+        @thread_ids.delete_at(idx)
+        @sessions.delete_at(idx)
+        SpinTrap.disable! if @sessions.empty? && !@was_enabled
       end
       nil
     end
@@ -149,7 +150,7 @@ module SpinReel
       @lock.synchronize { find_thread_session(tid) || last_session }
     end
 
-    def active_for_request? = @probing || !current_session.nil?
+    def active_for_request? = @probing_thread == Thread.current.object_id || !current_session.nil?
 
     def dispatch(trap_request)
       session = current_session
@@ -178,22 +179,24 @@ module SpinReel
     end
 
     def ensure_hook_installed
-      return nil if hook_is_topmost?
+      @hook_lock.synchronize do
+        next if hook_is_topmost?
 
-      @stub = SpinTrap.stub_request(:any, SpinTrap.prefix("http"))
-        .with { |_req| active_for_request? }
-        .to_return { |req| dispatch(req) }
+        @stub = SpinTrap.stub_request(:any, SpinTrap.prefix("http"))
+          .with { |_req| active_for_request? }
+          .to_return { |req| dispatch(req) }
+      end
       nil
     end
 
     def hook_is_topmost?
       return false if @stub.nil?
 
-      @probing = true
+      @probing_thread = Thread.current.object_id
       matched = SpinTrap.registry.match_stub(SpinTrap::Request.new(method: :get, uri: PROBE_URI))
       matched.equal?(@stub)
     ensure
-      @probing = false
+      @probing_thread = 0
     end
   end
 
@@ -219,15 +222,12 @@ module SpinReel
     def run
       raise ArgumentError, "use_cassette requires a block" unless block_given?
 
-      was_enabled = SpinTrap.enabled?
-      SpinTrap.enable!
       DISPATCHER.push(self)
       result = yield
       save_if_dirty
       result
     ensure
       DISPATCHER.pop(self)
-      SpinTrap.disable! unless was_enabled
     end
 
     def handle(trap_request)
@@ -235,7 +235,7 @@ module SpinReel
       replayed = @record_mode == :all ? nil : @tape.claim(scrubbed_req, @matcher)
       return response_spec(replayed) unless replayed.nil?
 
-      raise UnhandledRequestError, format_unhandled_error(trap_request, scrubbed_req) unless @can_record
+      raise UnhandledRequestError, format_unhandled_error(scrubbed_req) unless @can_record
 
       live_response = Recorder.record(trap_request)
       record_interaction(scrubbed_req, live_response)
@@ -298,9 +298,9 @@ module SpinReel
       }
     end
 
-    def format_unhandled_error(trap_request, scrubbed_req)
-      header = "Unhandled HTTP request #{trap_request.signature} for cassette #{@path} " \
-               "(record: :#{@record_mode}, remaining interactions: #{@tape.remaining_count})" # strict: allow SpinTrap::Request#signature
+    def format_unhandled_error(scrubbed_req)
+      header = "Unhandled HTTP request #{scrubbed_req.method.upcase} #{scrubbed_req.uri} for cassette #{@path} " \
+               "(record: :#{@record_mode}, remaining interactions: #{@tape.remaining_count})"
       detail = @tape.nearest_mismatch_detail(scrubbed_req, @matcher)
       detail.nil? ? header : "#{header}\n#{detail}"
     end

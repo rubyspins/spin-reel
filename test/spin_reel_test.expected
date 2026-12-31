@@ -45,3 +45,16 @@ parsed_ipv6=::1|/api/<TOKEN>|x=1
 parsed_bare=example.com|/|
 reusable_20=ok
 concurrent_threads=200,200
+gzip_live={"token":"topsecret1"}
+gzip_replay={"token":"<TOKEN>"}
+error_leaks=false placeholder=true
+escaped=<ODD>
+escaped=<ODD>
+escaped=<ODD>
+escaped=<ODD>
+escaped=<ODD>
+escaped=<ODD>
+still_replaying=true
+trap_restored=false
+blocked_while_recording=true
+recorded=slow

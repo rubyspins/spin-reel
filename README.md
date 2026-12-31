@@ -6,7 +6,7 @@ Record HTTP responses to JSON cassettes and replay them in tests over `spin-trap
 
 ```ruby
 # Gemfile
-gem "spin-reel"
+gem "spin-reel", group: :test
 ```
 
 ```toml
@@ -40,6 +40,8 @@ end
 - `:new_episodes` — replay matching interactions and record any unmatched requests to the cassette.
 - `:all` — re-record every request and overwrite the cassette on block completion.
 
+A cassette is saved when its block ends normally, not after an error, `break` or `return`. A thread started inside the block uses the latest open cassette.
+
 ## Request matchers
 
 Pass `match_requests_on:` to `SpinReel.new` or `use_cassette` with any combination of:
@@ -52,7 +54,7 @@ Default: `%i[method uri]`.
 
 Cassettes are stored as deterministic, pretty-printed JSON (`"format": "spin-reel/1"`) with sorted header keys. Valid UTF-8 bodies are stored inline; binary or non-UTF-8 payloads are Base64-encoded (`"body_encoding": "base64"`).
 
-`filter_headers` replaces matching request and response header values with `"[FILTERED]"` (defaults to `authorization`, `x-api-key`, `cookie`, `set-cookie`). `filter_sensitive` replaces each non-empty secret (both raw and URL-encoded forms) across URIs, headers, and bodies before writing cassettes and before matching incoming requests.
+`filter_headers` replaces matching request and response header values with `"[FILTERED]"` (defaults to `authorization`, `x-api-key`, `cookie`, `set-cookie`). `filter_sensitive` replaces each non-empty secret, also when it is form-, percent- or JSON-escaped, in URIs, headers, bodies and error messages. A replayed response has the placeholder, not the secret. Other encodings, such as Base64, are not found: check a new cassette before you commit it.
 
 ## Not supported
 

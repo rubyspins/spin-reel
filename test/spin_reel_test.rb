@@ -379,4 +379,70 @@ Dir.mktmpdir("spin-reel-test-") do |dir|
     end
   end
   puts "concurrent_threads=#{t_a.value},#{t_b.value}"
+
+  # 14. Compressed replies are unpacked, so the app can read them and secrets in them are found
+  packed = ["1f8b08009987366b0003ab562ac9cf4ecd53b202d205c5a9c945a925864ab500bd3088b116000000"].pack("H*")
+  zip_reel = SpinReel.new(cassette_dir: dir, filter_sensitive: { "<TOKEN>" => "topsecret1", "<ODD>" => "a b/c\"d" })
+  srv14, port14, th14 = serve_once(["HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: #{packed.bytesize}\r\nConnection: close\r\n\r\n#{packed}".b])
+  zip_reel.use_cassette("zip/live", record: :once) { puts "gzip_live=#{Net::HTTP.get(URI("http://127.0.0.1:#{port14}/"))}" }
+  th14.join
+  srv14.close
+  zip_reel.use_cassette("zip/live") { puts "gzip_replay=#{Net::HTTP.get(URI("http://127.0.0.1:#{port14}/"))}" }
+
+  # 15. A secret stays out of errors and is found however it is escaped
+  leak = refusal { zip_reel.use_cassette("zip/live") { Net::HTTP.get(URI("http://127.0.0.1:#{port14}/x?key=topsecret1")) } }
+  puts "error_leaks=#{leak.include?("topsecret1")} placeholder=#{leak.include?("key=<TOKEN>")}"
+  scrubber = SpinReel::Scrubber.new(filter_sensitive: { "<ODD>" => "a b/c\"d" })
+  ["a b/c\"d", "a+b%2Fc%22d", "a%20b%2Fc%22d", "a%20b%2fc%22d", "a b/c\\\"d", "a b\\/c\\\"d"].each { |text| puts "escaped=#{scrubber.scrub_string(text)}" }
+
+  # 16. A cassette that ends first leaves the others on, and recording in one thread lets nothing out of another
+  srv16, port16, th16 = serve_once(["HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nreal"])
+  File.write(File.join(dir, "blank.json"), '{"format":"spin-reel/1","interactions":[]}')
+  SpinTrap.disable!
+  first_open = Queue.new
+  second_open = Queue.new
+  first_done = Queue.new
+  first = Thread.new do
+    reel.use_cassette("blank") do
+      first_open << true
+      second_open.pop
+    end
+    first_done << true
+  end
+  second = Thread.new do
+    first_open.pop
+    reel.use_cassette("blank") do
+      second_open << true
+      first_done.pop
+      refusal { Net::HTTP.get(URI("http://127.0.0.1:#{port16}/forbidden")) }.start_with?("SpinReel::UnhandledRequestError")
+    end
+  end
+  puts "still_replaying=#{second.value}"
+  first.join
+  puts "trap_restored=#{SpinTrap.enabled?}"
+  SpinTrap.enable!
+
+  slow = TCPServer.new("127.0.0.1", 0)
+  asked = Queue.new
+  answer = Queue.new
+  slow_thread = Thread.new do
+    sock = slow.accept
+    while (line = sock.gets)
+      break if line.strip.empty?
+    end
+    asked << true
+    answer.pop
+    sock.write("HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nslow")
+    sock.close
+  end
+  recording = Thread.new { reel.use_cassette("slow", record: :once) { Net::HTTP.get(URI("http://127.0.0.1:#{slow.addr[1]}/")) } }
+  asked.pop
+  refused = refusal { reel.use_cassette("blank") { Net::HTTP.get(URI("http://127.0.0.1:#{port16}/forbidden")) } }
+  puts "blocked_while_recording=#{refused.start_with?("SpinReel::UnhandledRequestError")}"
+  answer << true
+  puts "recorded=#{recording.value}"
+  slow_thread.join
+  slow.close
+  th16.kill
+  srv16.close
 end

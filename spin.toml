@@ -3,4 +3,4 @@ name = "spin-reel"
 version = "0.1.0"
 
 [dependencies]
-spin-trap = { git = "https://github.com/rubyspins/spin-trap.git", ref = "v0.1.0" }
+spin-trap = { git = "https://github.com/rubyspins/spin-trap.git", ref = "v0.1.2" }

@@ -45,6 +45,8 @@ module SpinReel
     def normalize_filter_headers: (Array[String | Symbol]? raw) -> Array[String]
     def populate_rules: (Hash[untyped, untyped]? raw) -> nil
     def append_secret_rule: (String secret_str, String placeholder_str) -> nil
+    def spellings: (String secret) -> Array[String]
+    def lowercase_escapes: (String text) -> String
     def sort_rules_desc: () -> nil
     def insert_rule_desc: (Integer idx) -> nil
   end
@@ -175,12 +177,10 @@ module SpinReel
   end
 
   module Recorder
-    RECORD_LOCK: Mutex
     SKIP_REQUEST_HEADERS: Array[String]
     SKIP_RESPONSE_HEADERS: Array[String]
 
     def self.record: (untyped trap_request) -> RecordedResponse
-    def self.perform_unlocked_http: (untyped trap_request) -> untyped
     def self.execute_request: (untyped trap_request) -> untyped
     def self.request_target: (untyped uri) -> String
     def self.build_net_request: (untyped trap_request, String target) -> untyped
@@ -215,6 +215,9 @@ module SpinReel
 
     @thread_ids: Array[Integer]
     @stub: untyped
+    @was_enabled: bool
+    @hook_lock: Mutex
+    @probing_thread: Integer
 
     def initialize: () -> void
     def push: (Session session) -> nil
@@ -256,7 +259,7 @@ module SpinReel
     def record_interaction: (RecordedRequest scrubbed_req, RecordedResponse live_response) -> nil
     def save_if_dirty: () -> nil
     def response_spec: (RecordedResponse response) -> Hash[Symbol, untyped]
-    def format_unhandled_error: (untyped trap_request, RecordedRequest scrubbed_req) -> String
+    def format_unhandled_error: (RecordedRequest scrubbed_req) -> String
   end
 
   class Reel

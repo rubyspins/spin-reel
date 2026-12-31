@@ -1,6 +1,6 @@
-# frozen_string_literal: true
 # strict: true
 
+require "json"
 require "uri"
 
 module SpinReel
@@ -94,15 +94,23 @@ module SpinReel
     end
 
     def append_secret_rule(secret_str, placeholder_str)
-      @needles << secret_str.b
-      @replacements << placeholder_str.b
-      encoded = URI.encode_www_form_component(secret_str)
-      return nil if encoded == secret_str
-
-      @needles << encoded.b
-      @replacements << placeholder_str.b
+      spellings(secret_str).each do |spelling|
+        @needles << spelling.b
+        @replacements << placeholder_str.b
+      end
       nil
     end
+
+    # The secret as it is, in a form or query, in a path, and inside a JSON string.
+    def spellings(secret)
+      form = URI.encode_www_form_component(secret)
+      path = form.gsub("+", "%20")
+      json = JSON.generate(secret)
+      quoted = json[1, json.length - 2].to_s
+      [secret, form, path, lowercase_escapes(form), lowercase_escapes(path), quoted, quoted.gsub("/", "\\/")].uniq
+    end
+
+    def lowercase_escapes(text) = text.gsub(/%[0-9A-F]{2}/, &:downcase)
 
     def sort_rules_desc
       idx = 1
