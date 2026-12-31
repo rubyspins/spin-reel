@@ -107,7 +107,7 @@ module SpinReel
       path = form.gsub("+", "%20")
       json = JSON.generate(secret)
       quoted = json[1, json.length - 2].to_s
-      [secret, form, path, lowercase_escapes(form), lowercase_escapes(path), quoted, quoted.gsub("/", "\\/")].uniq
+      [secret, form, path, lowercase_escapes(form), lowercase_escapes(path), quoted, quoted.split("/", -1).join("\\/")].uniq
     end
 
     def lowercase_escapes(text) = text.gsub(/%[0-9A-F]{2}/, &:downcase)
