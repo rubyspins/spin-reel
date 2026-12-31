@@ -1,23 +1,261 @@
 # Public signatures of SpinReel, written by hand, and shipped in the gem.
-#
-# They describe what the code does, not what we would like it to do: a Spinel build with
-# `--rbs sig` trusts them and emits native code from them, so a wrong signature here is a
-# wrong program there. Keep them in step with lib/: bin/verify validates them with
-# `rbs -I sig validate` and builds the parity test with them under `--strict-rbs` and
-# `-DSP_RBS_CHECK`.
-#
-# A parameter the code checks itself stays typed for its callers, and the check stays in
-# the code: label still raises ArgumentError for nil, which every signed slot accepts.
+# A Spinel build with `--rbs sig` trusts them, so keep them in step with lib/:
+# bin/verify validates them with `rbs -I sig validate` and builds the parity test
+# with `--strict-rbs` and `-DSP_RBS_CHECK`.
 module SpinReel
   VERSION: String
 
-  # How many times the library body has run (1 once loaded, whatever the require order).
-  def self.init_count: () -> Integer
+  def self.new: (
+    cassette_dir: String,
+    ?record: Symbol | String,
+    ?match_requests_on: Array[Symbol | String],
+    ?filter_headers: Array[String | Symbol]?,
+    ?filter_sensitive: Hash[untyped, untyped]?
+  ) -> Reel
 
-  # The name trimmed and upcased, with "!". Raises ArgumentError for nil or a blank name.
-  def self.label: (String name) -> String
+  class Error < StandardError
+  end
 
-  # The non-empty tags, trimmed, joined with separator. nil tags are skipped. Raises
-  # ArgumentError unless tags is an Array.
-  def self.join_tags: (Array[untyped] tags, ?String separator) -> String
+  class UnhandledRequestError < Error
+  end
+
+  class CassetteFormatError < Error
+  end
+
+  class Scrubber
+    DEFAULT_FILTER_HEADERS: Array[String]
+    FILTERED_VALUE: String
+
+    @filter_headers: Array[String]
+    @needles: Array[String]
+    @replacements: Array[String]
+
+    attr_reader filter_headers: Array[String]
+
+    def initialize: (?filter_headers: Array[String | Symbol]?, ?filter_sensitive: Hash[untyped, untyped]?) -> void
+    def scrub_string: (String text) -> String
+    def scrub_bytes: (String bytes) -> String
+    def scrub_request_headers: (untyped headers) -> Hash[String, String]
+    def scrub_response_headers: (Hash[String, Array[String]] headers) -> Hash[String, Array[String]]
+    def filtered_header?: (String name) -> bool
+
+    private
+
+    def scrub_header_values: (String name, untyped values) -> Array[String]
+    def normalize_filter_headers: (Array[String | Symbol]? raw) -> Array[String]
+    def populate_rules: (Hash[untyped, untyped]? raw) -> nil
+    def append_secret_rule: (String secret_str, String placeholder_str) -> nil
+    def sort_rules_desc: () -> nil
+    def insert_rule_desc: (Integer idx) -> nil
+  end
+
+  class EncodedBody
+    attr_reader data: String
+    attr_reader encoding: String
+
+    def initialize: (String data, String encoding) -> void
+  end
+
+  module BodyCodec
+    UTF8: String
+    BASE64: String
+    NUL_BYTE: String
+
+    def self.encode: (String bytes) -> EncodedBody
+    def self.decode: (untyped data, untyped encoding) -> String
+    def self.decode_base64: (String data) -> String
+  end
+
+  class RecordedRequest
+    @headers: Hash[String, String]
+
+    attr_reader method: String
+    attr_reader uri: String
+    attr_reader headers: Hash[String, String]
+    attr_reader body: String
+
+    def initialize: (method: String | Symbol, uri: String, headers: Hash[String, String], body: String) -> void
+    def to_h: () -> Hash[String, untyped]
+    def self.from_h: (untyped raw) -> RecordedRequest
+    def self.parse_headers: (Hash[untyped, untyped] raw) -> Hash[String, String]
+
+    private
+
+    def normalize_headers: (Hash[String, String] raw) -> Hash[String, String]
+    def sorted_headers: (Hash[String, String] raw) -> Hash[String, String]
+  end
+
+  class RecordedResponse
+    @headers: Hash[String, Array[String]]
+
+    attr_reader status: Integer
+    attr_reader reason: String
+    attr_reader headers: Hash[String, Array[String]]
+    attr_reader body: String
+
+    def initialize: (status: Integer, reason: String, headers: Hash[String, Array[String]], body: String) -> void
+    def to_h: () -> Hash[String, untyped]
+    def self.from_h: (untyped raw) -> RecordedResponse
+    def self.parse_headers: (Hash[untyped, untyped] raw) -> Hash[String, Array[String]]
+    def self.parse_header_values: (String key, untyped value) -> Array[String]
+
+    private
+
+    def normalize_headers: (Hash[String, Array[String]] raw) -> Hash[String, Array[String]]
+    def sorted_headers: (Hash[String, Array[String]] raw) -> Hash[String, Array[String]]
+  end
+
+  class Interaction
+    attr_reader request: RecordedRequest
+    attr_reader response: RecordedResponse
+
+    def initialize: (request: RecordedRequest, response: RecordedResponse) -> void
+    def to_h: () -> Hash[String, untyped]
+    def self.from_h: (untyped raw) -> Interaction
+  end
+
+  class CassetteStore
+    FORMAT_VERSION: String
+
+    attr_reader cassette_dir: String
+
+    def initialize: (String cassette_dir) -> void
+    def path_for: (String name) -> String
+    def exist?: (String path) -> bool
+    def load_into: (String path, CassetteTape tape) -> nil
+    def save_hashes: (String path, Array[Hash[String, untyped]] serialized) -> String
+
+    private
+
+    def validate_name: (String name) -> Array[String]
+    def validate_segments: (Array[String] segments, String name) -> nil
+    def invalid_segment?: (String segment) -> bool
+    def parse_json: (String content, String path) -> untyped
+  end
+
+  class ParsedUri
+    attr_reader host: String
+    attr_reader path: String
+    attr_reader query: String
+
+    def initialize: (host: String, path: String, query: String) -> void
+    def self.parse: (String uri_string) -> ParsedUri
+    def self.strip_fragment: (String uri_string) -> String
+    def self.strip_scheme: (String base) -> String
+    def self.extract_host: (String authority) -> String
+  end
+
+  class Matcher
+    SUPPORTED: Array[Symbol]
+    DEFAULT: Array[Symbol]
+
+    @criteria: Array[Symbol]
+
+    attr_reader criteria: Array[Symbol]
+
+    def initialize: (?Array[Symbol | String] criteria) -> void
+    def matches?: (RecordedRequest actual, RecordedRequest recorded) -> bool
+
+    private
+
+    def normalize_criteria: (Array[Symbol | String] raw) -> Array[Symbol]
+    def criterion_matches?: (Symbol criterion, RecordedRequest actual, RecordedRequest recorded) -> bool
+    def uri_part_matches?: (Symbol criterion, String actual_uri, String recorded_uri) -> bool
+    def normalized_query: (String uri_string) -> Array[String]
+    def decode_query: (String raw_query) -> Array[Array[String]]
+  end
+
+  module Recorder
+    RECORD_LOCK: Mutex
+    SKIP_REQUEST_HEADERS: Array[String]
+    SKIP_RESPONSE_HEADERS: Array[String]
+
+    def self.record: (untyped trap_request) -> RecordedResponse
+    def self.perform_unlocked_http: (untyped trap_request) -> untyped
+    def self.execute_request: (untyped trap_request) -> untyped
+    def self.request_target: (untyped uri) -> String
+    def self.build_net_request: (untyped trap_request, String target) -> untyped
+    def self.instantiate_request: (Symbol method, String target) -> untyped
+    def self.instantiate_other_request: (Symbol method, String target) -> untyped
+    def self.extract_response_headers: (untyped res) -> Hash[String, Array[String]]
+    def self.normalize_header_list: (untyped values) -> Array[String]
+  end
+
+  class CassetteTape
+    @used: Array[bool]
+
+    def initialize: () -> void
+    def add_loaded: (Interaction interaction) -> nil
+    def claim: (RecordedRequest scrubbed_req, Matcher matcher) -> RecordedResponse?
+    def append: (Interaction interaction) -> nil
+    def dirty?: () -> bool
+    def serialized_interactions: () -> Array[Hash[String, untyped]]
+    def remaining_count: () -> Integer
+
+    private
+
+    def find_matching_index: (RecordedRequest scrubbed_req, Matcher matcher) -> Integer?
+  end
+
+  class Session
+    RECORD_MODES: Array[Symbol]
+
+    @store: CassetteStore
+    @matcher: Matcher
+    @scrubber: Scrubber
+    @tape: CassetteTape
+
+    attr_reader path: String
+    attr_reader record_mode: Symbol
+
+    def initialize: (store: CassetteStore, name: String, record: Symbol | String, matcher: Matcher, scrubber: Scrubber) -> void
+    def run: () { () -> untyped } -> untyped
+    def handle: (untyped trap_request) -> Hash[Symbol, untyped]
+
+    private
+
+    def normalize_record_mode: (Symbol | String value) -> Symbol
+    def compute_recording_allowed: (bool existed) -> bool
+    def install_hook: () -> nil
+    def build_scrubbed_request: (untyped trap_request) -> RecordedRequest
+    def build_scrubbed_response: (RecordedResponse live_response) -> RecordedResponse
+    def record_interaction: (RecordedRequest scrubbed_req, RecordedResponse live_response) -> nil
+    def save_if_dirty: () -> nil
+    def response_spec: (RecordedResponse response) -> Hash[Symbol, untyped]
+    def format_unhandled_error: (untyped trap_request) -> String
+  end
+
+  class Reel
+    @store: CassetteStore
+    @default_matcher: Matcher
+    @default_scrubber: Scrubber
+    @filter_headers: Array[String]
+    @filter_sensitive: Hash[untyped, untyped]?
+
+    attr_reader cassette_dir: String
+    attr_reader record_mode: Symbol
+    attr_reader match_requests_on: Array[Symbol]
+    attr_reader filter_headers: Array[String]
+
+    def initialize: (
+      cassette_dir: String,
+      ?record: Symbol | String,
+      ?match_requests_on: Array[Symbol | String],
+      ?filter_headers: Array[String | Symbol]?,
+      ?filter_sensitive: Hash[untyped, untyped]?
+    ) -> void
+    def cassette_path: (String name) -> String
+    def use_cassette: (
+      String name,
+      ?record: Symbol | String | nil,
+      ?match_requests_on: Array[Symbol | String]?,
+      ?filter_headers: Array[String | Symbol]?,
+      ?filter_sensitive: Hash[untyped, untyped]?
+    ) { () -> untyped } -> untyped
+
+    private
+
+    def validate_record_mode: (Symbol | String value) -> Symbol
+    def resolve_scrubber: (Array[String | Symbol]? filter_headers, Hash[untyped, untyped]? filter_sensitive) -> Scrubber
+  end
 end

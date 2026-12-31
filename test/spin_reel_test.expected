@@ -1,9 +1,40 @@
 version=0.1.0
-init_count=1
-ascii=RUBY!
-trimmed=SPINEL!
-unicode=ルビー RUBY!
-tags=ruby · ルビー · native
-empty_tags=
-blank_error=name must not be blank
-nil_error=name must be a non-empty String
+cassette_format=spin-reel/1 count=2
+rec_get=200 OK tags=alpha,beta body={"name":"ルビー","ok":true}
+rec_post=201 Created body={"id":"ch_1","amount":500}
+replay_same_get=true
+replay_same_post=true
+live_png_match=true
+png_encoding=base64
+replay_png_match=true bytes=20
+live_has_secret=true
+disk_leaks_secret=false
+disk_has_placeholders=true
+replay_scrubbed_body={"echo":"<STRIPE_KEY>","ok":true}
+replay_scrubbed_cookie=[FILTERED]
+replay_scrubbed_echo=<STRIPE_KEY>
+unhandled_none=SpinReel::UnhandledRequestError sig=true path=true
+unhandled_once_existing=SpinReel::UnhandledRequestError sig=true
+ordered_replay=pending,running,done fourth=unhandled
+new_episodes=pending,extra
+new_episodes_count=4
+all_record=fresh
+all_count=1
+query_reordered=matched
+body_mismatch=true
+header_mismatch=true
+nested_inner=200
+nested_outer=200
+trap_preserved=from-trap
+enabled_inside=true
+restored_disabled=false
+transport_replay=200
+aborted_not_saved=true
+guard_traversal=ArgumentError: invalid cassette name: "../escape"
+guard_abs=ArgumentError: cassette name must be relative: "/etc/passwd"
+guard_mode=ArgumentError: unsupported record mode: :bogus
+guard_matcher=ArgumentError: unsupported request matcher: :unknown
+guard_no_block=ArgumentError: use_cassette requires a block
+bad_json=true
+bad_ver=true
+bad_b64=true
