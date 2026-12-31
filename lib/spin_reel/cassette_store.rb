@@ -28,25 +28,23 @@ module SpinReel
 
     def exist?(path) = File.file?(path)
 
-    def load(path)
+    def load_into(path, tape)
       raw = parse_json(File.read(path), path)
       raise CassetteFormatError, "cassette #{path} must be a JSON object" unless raw.is_a?(Hash)
 
       format = raw["format"]
-      raise CassetteFormatError, "unsupported cassette format #{format.inspect} in #{path}" unless format == FORMAT_VERSION
+      format_ok = format.is_a?(String) && format.to_s == FORMAT_VERSION # strict: allow JSON format string
+      raise CassetteFormatError, "unsupported cassette format #{format.inspect} in #{path}" unless format_ok
 
       list = raw["interactions"]
       raise CassetteFormatError, "cassette #{path} interactions must be an Array" unless list.is_a?(Array)
 
-      list.map { |entry| Interaction.from_h(entry) }
+      list.each { |entry| tape.add_loaded(Interaction.from_h(entry)) }
+      nil
     end
 
-    def save(path, interactions)
+    def save_hashes(path, serialized)
       FileUtils.mkdir_p(File.dirname(path))
-      serialized = []
-      interactions.each do |entry|
-        serialized << entry.to_h if entry.is_a?(Interaction)
-      end
       payload = {
         "format" => FORMAT_VERSION,
         "interactions" => serialized

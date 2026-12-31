@@ -20,7 +20,7 @@ module SpinReel
         status: res.code.to_i,
         reason: (res.message || "").to_s,
         headers: extract_response_headers(res),
-        body: (res.body || "").b
+        body: res.body.to_s.b # strict: allow Net::HTTPResponse#body
       )
     end
 

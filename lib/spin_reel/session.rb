@@ -10,6 +10,72 @@ require_relative "recorder"
 require_relative "scrubber"
 
 module SpinReel
+  # Thread-safe interaction log tracking playback consumption and recorded appends.
+  class CassetteTape
+    def initialize
+      @lock = Mutex.new
+      @interactions = []
+      @used = []
+      @dirty = false
+    end
+
+    def add_loaded(interaction)
+      @lock.synchronize do
+        @interactions << interaction
+        @used << false
+      end
+      nil
+    end
+
+    def claim(scrubbed_req, matcher)
+      @lock.synchronize do
+        idx = find_matching_index(scrubbed_req, matcher)
+        return nil if idx.nil?
+
+        @used[idx] = true
+        entry = @interactions[idx]
+        entry.is_a?(Interaction) ? entry.response : nil # strict: allow boxed Array[Interaction]
+      end
+    end
+
+    def append(interaction)
+      @lock.synchronize do
+        @interactions << interaction
+        @used << true
+        @dirty = true
+      end
+      nil
+    end
+
+    def dirty? = @lock.synchronize { @dirty }
+
+    def serialized_interactions
+      out = []
+      @lock.synchronize do
+        @interactions.each do |entry|
+          out << entry.to_h if entry.is_a?(Interaction) # strict: allow boxed Array[Interaction]
+        end
+      end
+      out
+    end
+
+    def remaining_count = @lock.synchronize { @used.count(false) }
+
+    private
+
+    def find_matching_index(scrubbed_req, matcher)
+      idx = 0
+      while idx < @interactions.length
+        unless @used[idx]
+          entry = @interactions[idx]
+          return idx if entry.is_a?(Interaction) && matcher.matches?(scrubbed_req, entry.request) # strict: allow boxed Array[Interaction]
+        end
+        idx += 1
+      end
+      nil
+    end
+  end
+
   # Active cassette playback and recording session wired into SpinTrap.
   class Session
     RECORD_MODES = %i[none once new_episodes all].freeze
@@ -22,11 +88,10 @@ module SpinReel
       @record_mode = normalize_record_mode(record)
       @matcher = matcher
       @scrubber = scrubber
-      @lock = Mutex.new
-      @existing_file = store.exist?(@path)
-      @interactions = load_initial_interactions
-      @used = Array.new(@interactions.length, false)
-      @dirty = false
+      existed = store.exist?(@path)
+      @can_record = compute_recording_allowed(existed)
+      @tape = CassetteTape.new
+      @store.load_into(@path, @tape) if existed && @record_mode != :all
       @active = false
     end
 
@@ -47,10 +112,10 @@ module SpinReel
 
     def handle(trap_request)
       scrubbed_req = build_scrubbed_request(trap_request)
-      replayed = claim_matching_response(scrubbed_req)
+      replayed = @record_mode == :all ? nil : @tape.claim(scrubbed_req, @matcher)
       return response_spec(replayed) unless replayed.nil?
 
-      raise UnhandledRequestError, format_unhandled_error(trap_request) unless recording_allowed?
+      raise UnhandledRequestError, format_unhandled_error(trap_request) unless @can_record
 
       live_response = Recorder.record(trap_request)
       record_interaction(scrubbed_req, live_response)
@@ -66,32 +131,26 @@ module SpinReel
       sym
     end
 
-    def load_initial_interactions
-      return [] if @record_mode == :all || !@existing_file
+    def compute_recording_allowed(existed)
+      return true if @record_mode == :all || @record_mode == :new_episodes
+      return !existed if @record_mode == :once
 
-      @store.load(@path)
+      false
     end
 
     def install_hook
-      SpinTrap.stub_request(:any, SpinTrap.prefix(""))
+      SpinTrap.stub_request(:any, SpinTrap.prefix("http"))
         .with { |_req| @active }
         .to_return { |req| handle(req) }
       nil
     end
 
-    def recording_allowed?
-      return true if @record_mode == :all || @record_mode == :new_episodes
-      return !@existing_file if @record_mode == :once
-
-      false
-    end
-
     def build_scrubbed_request(trap_request)
       RecordedRequest.new(
-        method: trap_request.method.to_s,
-        uri: @scrubber.scrub_string(trap_request.uri_string),
-        headers: @scrubber.scrub_request_headers(trap_request.headers),
-        body: @scrubber.scrub_bytes(trap_request.body)
+        method: trap_request.method.to_s, # strict: allow SpinTrap::Request#method
+        uri: @scrubber.scrub_string(trap_request.uri_string.to_s), # strict: allow SpinTrap::Request#uri_string
+        headers: @scrubber.scrub_request_headers(trap_request.headers), # strict: allow SpinTrap::Request#headers
+        body: @scrubber.scrub_bytes(trap_request.body.to_s) # strict: allow SpinTrap::Request#body
       )
     end
 
@@ -104,45 +163,16 @@ module SpinReel
       )
     end
 
-    def claim_matching_response(scrubbed_req)
-      return nil if @record_mode == :all
-
-      @lock.synchronize do
-        idx = find_matching_index(scrubbed_req)
-        return nil if idx.nil?
-
-        @used[idx] = true
-        entry = @interactions[idx]
-        entry.is_a?(Interaction) ? entry.response : nil
-      end
-    end
-
-    def find_matching_index(scrubbed_req)
-      idx = 0
-      while idx < @interactions.length
-        unless @used[idx]
-          entry = @interactions[idx]
-          return idx if entry.is_a?(Interaction) && @matcher.matches?(scrubbed_req, entry.request)
-        end
-        idx += 1
-      end
-      nil
-    end
-
     def record_interaction(scrubbed_req, live_response)
       scrubbed_res = build_scrubbed_response(live_response)
-      interaction = Interaction.new(request: scrubbed_req, response: scrubbed_res)
-      @lock.synchronize do
-        @interactions << interaction
-        @used << true
-        @dirty = true
-      end
+      @tape.append(Interaction.new(request: scrubbed_req, response: scrubbed_res))
       nil
     end
 
     def save_if_dirty
-      snapshot = @lock.synchronize { @dirty ? @interactions.dup : nil }
-      @store.save(@path, snapshot) unless snapshot.nil?
+      return nil unless @tape.dirty?
+
+      @store.save_hashes(@path, @tape.serialized_interactions)
       nil
     end
 
@@ -156,9 +186,8 @@ module SpinReel
     end
 
     def format_unhandled_error(trap_request)
-      remaining = @lock.synchronize { @used.count(false) }
       "Unhandled HTTP request #{trap_request.signature} for cassette #{@path} " \
-        "(record: :#{@record_mode}, remaining interactions: #{remaining})"
+        "(record: :#{@record_mode}, remaining interactions: #{@tape.remaining_count})" # strict: allow SpinTrap::Request#signature
     end
   end
 end

@@ -4,18 +4,6 @@
 require "uri"
 
 module SpinReel
-  # Single secret-to-placeholder replacement pair used by Scrubber.
-  class SecretRule
-    attr_reader :needle, :replacement
-
-    def initialize(needle, replacement)
-      @needle = needle.b
-      @replacement = replacement.b
-    end
-
-    def length = @needle.bytesize
-  end
-
   # Scrubs sensitive headers and secret values from recorded requests and responses.
   class Scrubber
     DEFAULT_FILTER_HEADERS = %w[authorization x-api-key cookie set-cookie].freeze
@@ -25,7 +13,9 @@ module SpinReel
 
     def initialize(filter_headers: DEFAULT_FILTER_HEADERS, filter_sensitive: nil)
       @filter_headers = normalize_filter_headers(filter_headers)
-      @rules = build_rules(filter_sensitive)
+      @needles = []
+      @replacements = []
+      populate_rules(filter_sensitive)
     end
 
     def scrub_string(text)
@@ -36,21 +26,23 @@ module SpinReel
 
     def scrub_bytes(bytes)
       result = bytes.b
-      return result if result.empty? || @rules.empty?
+      return result if result.empty? || @needles.empty?
 
-      @rules.each do |raw|
-        next unless raw.is_a?(SecretRule)
-
-        result = result.gsub(raw.needle, raw.replacement)
+      idx = 0
+      while idx < @needles.length
+        result = result.gsub(@needles[idx], @replacements[idx])
+        idx += 1
       end
       result
     end
 
     def scrub_request_headers(headers)
       out = {}
+      return out unless headers.is_a?(Hash)
+
       headers.each do |key, value|
-        name = key.to_s.downcase
-        out[name] = filtered_header?(name) ? FILTERED_VALUE : scrub_string(value)
+        name = key.to_s.downcase # strict: allow request header key
+        out[name] = filtered_header?(name) ? FILTERED_VALUE : scrub_string(value.to_s) # strict: allow request header value
       end
       out
     end
@@ -59,7 +51,7 @@ module SpinReel
       out = {}
       headers.each do |key, values|
         name = key.to_s.downcase
-        out[name] = filtered_header?(name) ? values.map { |_v| FILTERED_VALUE } : values.map { |v| scrub_string(v) }
+        out[name] = scrub_header_values(name, values)
       end
       out
     end
@@ -67,6 +59,11 @@ module SpinReel
     def filtered_header?(name) = @filter_headers.include?(name.downcase)
 
     private
+
+    def scrub_header_values(name, values)
+      filtered = filtered_header?(name)
+      values.map { |val| filtered ? FILTERED_VALUE : scrub_string(val.to_s) } # strict: allow Hash[String, Array[String]] values
+    end
 
     def normalize_filter_headers(raw)
       return [] if raw.nil?
@@ -80,50 +77,53 @@ module SpinReel
       out
     end
 
-    def build_rules(raw)
-      return [] if raw.nil?
+    def populate_rules(raw)
+      return nil if raw.nil?
       raise ArgumentError, "filter_sensitive must be a Hash" unless raw.is_a?(Hash)
 
-      rules = []
       raw.each do |placeholder, secret|
         next if secret.nil?
 
         secret_str = secret.to_s # strict: allow secret values come from user Hash
         next if secret_str.empty?
 
-        append_secret_rules(rules, secret_str, placeholder.to_s) # strict: allow placeholder keys may be String or Symbol
+        append_secret_rule(secret_str, placeholder.to_s) # strict: allow placeholder keys may be String or Symbol
       end
-      sort_rules_desc(rules)
-    end
-
-    def append_secret_rules(rules, secret_str, placeholder_str)
-      rules << SecretRule.new(secret_str, placeholder_str)
-      encoded = URI.encode_www_form_component(secret_str)
-      rules << SecretRule.new(encoded, placeholder_str) if encoded != secret_str
+      sort_rules_desc
       nil
     end
 
-    def sort_rules_desc(rules)
-      sorted = rules.dup
-      idx = 1
-      while idx < sorted.length
-        current = sorted[idx]
-        insert_rule_desc(sorted, idx, current) if current.is_a?(SecretRule)
-        idx += 1
-      end
-      sorted
+    def append_secret_rule(secret_str, placeholder_str)
+      @needles << secret_str.b
+      @replacements << placeholder_str.b
+      encoded = URI.encode_www_form_component(secret_str)
+      return nil if encoded == secret_str
+
+      @needles << encoded.b
+      @replacements << placeholder_str.b
+      nil
     end
 
-    def insert_rule_desc(sorted, idx, current)
-      pos = idx - 1
-      while pos >= 0
-        prev = sorted[pos]
-        break unless prev.is_a?(SecretRule) && prev.length < current.length
+    def sort_rules_desc
+      idx = 1
+      while idx < @needles.length
+        insert_rule_desc(idx)
+        idx += 1
+      end
+      nil
+    end
 
-        sorted[pos + 1] = prev
+    def insert_rule_desc(idx)
+      needle = @needles[idx]
+      replacement = @replacements[idx]
+      pos = idx - 1
+      while pos >= 0 && @needles[pos].bytesize < needle.bytesize
+        @needles[pos + 1] = @needles[pos]
+        @replacements[pos + 1] = @replacements[pos]
         pos -= 1
       end
-      sorted[pos + 1] = current
+      @needles[pos + 1] = needle
+      @replacements[pos + 1] = replacement
       nil
     end
   end

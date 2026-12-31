@@ -1,7 +1,6 @@
 # frozen_string_literal: true
 # strict: true
 
-require "base64"
 require "json"
 require_relative "errors"
 
@@ -29,7 +28,7 @@ module SpinReel
       utf8 = raw.dup.force_encoding(Encoding::UTF_8)
       return EncodedBody.new(utf8, UTF8) if utf8.valid_encoding? && !raw.include?(NUL_BYTE)
 
-      EncodedBody.new(Base64.strict_encode64(raw), BASE64)
+      EncodedBody.new([raw].pack("m0"), BASE64)
     end
 
     def self.decode(data, encoding)
@@ -46,9 +45,13 @@ module SpinReel
     end
 
     def self.decode_base64(data)
-      Base64.strict_decode64(data).b
-    rescue ArgumentError => e
-      raise CassetteFormatError, "invalid base64 body: #{e.message}"
+      return "".b if data.empty?
+      raise CassetteFormatError, "invalid base64 body" unless (data.bytesize % 4) == 0
+
+      decoded = data.unpack1("m0").to_s # strict: allow String#unpack1("m0") returns String
+      raise CassetteFormatError, "invalid base64 body" unless [decoded].pack("m0") == data
+
+      decoded.b
     end
     private_class_method :decode_base64
   end
@@ -81,12 +84,17 @@ module SpinReel
       method = raw["method"]
       uri = raw["uri"]
       headers = raw["headers"]
-      raise CassetteFormatError, "request method must be a String" unless method.is_a?(String) && !method.empty?
-      raise CassetteFormatError, "request uri must be a String" unless uri.is_a?(String) && !uri.empty?
+      raise CassetteFormatError, "request method must be a String" unless method.is_a?(String)
+      raise CassetteFormatError, "request uri must be a String" unless uri.is_a?(String)
       raise CassetteFormatError, "request headers must be a JSON object" unless headers.is_a?(Hash)
 
+      method_str = method.to_s # strict: allow validated JSON String
+      uri_str = uri.to_s # strict: allow validated JSON String
+      raise CassetteFormatError, "request method must be a String" if method_str.empty?
+      raise CassetteFormatError, "request uri must be a String" if uri_str.empty?
+
       body = BodyCodec.decode(raw["body"], raw["body_encoding"])
-      new(method:, uri:, headers: parse_headers(headers), body:)
+      new(method: method_str, uri: uri_str, headers: parse_headers(headers), body:)
     end
 
     def self.parse_headers(raw)
@@ -94,7 +102,7 @@ module SpinReel
       raw.each do |key, value|
         raise CassetteFormatError, "request header #{key.inspect} must be a String" unless value.is_a?(String)
 
-        out[key.to_s.downcase] = value # strict: allow JSON hash key
+        out[key.to_s.downcase] = value.to_s # strict: allow JSON hash key
       end
       out
     end
@@ -151,7 +159,9 @@ module SpinReel
       raise CassetteFormatError, "response headers must be a JSON object" unless headers.is_a?(Hash)
 
       body = BodyCodec.decode(raw["body"], raw["body_encoding"])
-      new(status:, reason:, headers: parse_headers(headers), body:)
+      status_int = status.to_i # strict: allow validated JSON Integer
+      reason_str = reason.to_s # strict: allow validated JSON String
+      new(status: status_int, reason: reason_str, headers: parse_headers(headers), body:)
     end
 
     def self.parse_headers(raw)
@@ -165,13 +175,15 @@ module SpinReel
 
     def self.parse_header_values(key, value)
       if value.is_a?(Array)
-        value.map do |item|
+        out = []
+        value.each do |item|
           raise CassetteFormatError, "response header #{key.inspect} values must be Strings" unless item.is_a?(String)
 
-          item
+          out << item.to_s
         end
+        out
       elsif value.is_a?(String)
-        [value]
+        [value.to_s]
       else
         raise CassetteFormatError, "response header #{key.inspect} must be an Array of Strings"
       end
@@ -183,7 +195,7 @@ module SpinReel
     def normalize_headers(raw)
       out = {}
       raw.each do |key, values|
-        out[key.to_s.downcase] = values.map(&:to_s)
+        out[key.to_s.downcase] = values.map(&:to_s) # strict: allow Hash[String, Array[String]] values
       end
       out
     end
@@ -192,7 +204,7 @@ module SpinReel
       out = {}
       raw.keys.sort.each do |key|
         vals = raw[key]
-        out[key] = vals unless vals.nil?
+        out[key] = vals unless vals.nil? # strict: allow Hash[String, Array[String]] value
       end
       out
     end
