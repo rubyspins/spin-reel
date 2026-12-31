@@ -1,35 +1,26 @@
 # frozen_string_literal: true
 # strict: true
 
+require "spin_trap"
 require_relative "spin_reel/version"
+require_relative "spin_reel/errors"
+require_relative "spin_reel/scrubber"
+require_relative "spin_reel/interaction"
+require_relative "spin_reel/cassette_store"
+require_relative "spin_reel/matcher"
+require_relative "spin_reel/recorder"
+require_relative "spin_reel/session"
+require_relative "spin_reel/reel"
 
+# Record HTTP responses to JSON cassettes and replay them in tests over spin-trap.
 module SpinReel
-  @init_count = (@init_count || 0) + 1
-
-  def self.init_count = @init_count
-
-  # Format a trimmed label with an exclamation mark.
-  # Raises ArgumentError when the input is nil or blank.
-  def self.label(name)
-    raise ArgumentError, "name must be a non-empty String" unless name.is_a?(String)
-
-    trimmed = name.strip
-    raise ArgumentError, "name must not be blank" if trimmed.empty?
-
-    trimmed.upcase + "!"
-  end
-
-  # Join non-empty tokens with a separator while preserving Unicode characters.
-  def self.join_tags(tags, separator = " · ")
-    raise ArgumentError, "tags must be an Array" unless tags.is_a?(Array)
-
-    cleaned = []
-    tags.each do |tag|
-      next if tag.nil?
-
-      text = tag.to_s.strip # strict: allow a tag may be any object
-      cleaned << text unless text.empty?
-    end
-    cleaned.join(separator)
+  def self.new(
+    cassette_dir:,
+    record: :none,
+    match_requests_on: Matcher::DEFAULT,
+    filter_headers: Scrubber::DEFAULT_FILTER_HEADERS,
+    filter_sensitive: nil
+  )
+    Reel.new(cassette_dir:, record:, match_requests_on:, filter_headers:, filter_sensitive:)
   end
 end
