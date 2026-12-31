@@ -34,10 +34,10 @@ def serve_once(responses)
   [server, port, thread]
 end
 
-Dir.mktmpdir("spin-reel-test-") do |dir|
+# A method each: in one block GCC takes ten minutes to build them.
+# 1. Record in :once against a real loopback HTTP server, stop server, replay in :none
+def check_record_and_replay(dir)
   reel = SpinReel.new(cassette_dir: dir, record: :none)
-
-  # 1. Record in :once against a real loopback HTTP server, stop server, replay in :none
   jp_body = '{"name":"ルビー","ok":true}'.b
   raw_get = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nX-Tag: alpha\r\nX-Tag: beta\r\n" \
             "Content-Length: #{jp_body.bytesize}\r\nConnection: close\r\n\r\n#{jp_body}"
@@ -77,8 +77,12 @@ Dir.mktmpdir("spin-reel-test-") do |dir|
   end
   puts "replay_same_get=#{rep_get.code == rec_get.code && rep_get.body == rec_get.body && rep_get.get_fields("x-tag") == rec_get.get_fields("x-tag")}"
   puts "replay_same_post=#{rep_post.code == rec_post.code && rep_post.body == rec_post.body}"
+  port1
+end
 
-  # 2. Binary PNG payload round-trips losslessly via Base64 cassette encoding
+# 2. Binary PNG payload round-trips losslessly via Base64 cassette encoding
+def check_binary_bodies(dir)
+  reel = SpinReel.new(cassette_dir: dir, record: :none)
   png_bytes = "\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\xff\xfe\x80\x01".b
   raw_png = "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: #{png_bytes.bytesize}\r\nConnection: close\r\n\r\n#{png_bytes}"
   srv2, port2, th2 = serve_once([raw_png])
@@ -95,21 +99,31 @@ Dir.mktmpdir("spin-reel-test-") do |dir|
     replayed_png = Net::HTTP.get_response(URI("http://127.0.0.1:#{port2}/logo.png"))
     puts "replay_png_match=#{replayed_png.body.b == png_bytes} bytes=#{replayed_png.body.bytesize}"
   end
+  port2
+end
 
-  # 3. filter_headers and filter_sensitive scrub URI, query, headers, and bodies before disk write
-  secret = "sk_live_tok+99/x"
-  encoded_secret = URI.encode_www_form_component(secret)
+SECRET = "sk_live_tok+99/x"
+ENCODED_SECRET = URI.encode_www_form_component(SECRET)
+
+def scrubbing_reel(dir)
+  SpinReel.new(
+    cassette_dir: dir,
+    record: :none,
+    filter_headers: %w[authorization x-api-key cookie set-cookie],
+    filter_sensitive: { "<STRIPE_KEY>" => SECRET, "<NIL_KEY>" => nil, "<EMPTY_KEY>" => "" }
+  )
+end
+
+# 3. filter_headers and filter_sensitive scrub URI, query, headers, and bodies before disk write
+def check_scrubbing(dir)
+  secret = SECRET
+  encoded_secret = ENCODED_SECRET
   secret_body = "{\"echo\":\"#{secret}\",\"ok\":true}".b
   raw_secret = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nSet-Cookie: sid=cookie_secret_42\r\n" \
                "X-Echo: #{secret}\r\nContent-Length: #{secret_body.bytesize}\r\nConnection: close\r\n\r\n#{secret_body}"
   srv3, port3, th3 = serve_once([raw_secret])
 
-  scrubbed_reel = SpinReel.new(
-    cassette_dir: dir,
-    record: :none,
-    filter_headers: %w[authorization x-api-key cookie set-cookie],
-    filter_sensitive: { "<STRIPE_KEY>" => secret, "<NIL_KEY>" => nil, "<EMPTY_KEY>" => "" }
-  )
+  scrubbed_reel = scrubbing_reel(dir)
 
   live_secret_res = nil
   scrubbed_reel.use_cassette("stripe/secret_call", record: :once) do
@@ -145,8 +159,12 @@ Dir.mktmpdir("spin-reel-test-") do |dir|
     puts "replay_scrubbed_cookie=#{replayed_secret["set-cookie"]}"
     puts "replay_scrubbed_echo=#{replayed_secret["x-echo"]}"
   end
+  port3
+end
 
-  # 4. Unhandled request in :none and existing :once raises UnhandledRequestError naming path and signature
+# 4. Unhandled request in :none and existing :once raises UnhandledRequestError naming path and signature
+def check_unhandled_requests(dir)
+  reel = SpinReel.new(cassette_dir: dir, record: :none)
   begin
     reel.use_cassette("missing/unrecorded", record: :none) do
       Net::HTTP.get(URI("http://example.test/not-recorded"))
@@ -166,8 +184,11 @@ Dir.mktmpdir("spin-reel-test-") do |dir|
   rescue SpinReel::UnhandledRequestError => e
     puts "unhandled_once_existing=#{e.class} sig=#{e.message.include?("GET http://example.test/extra")}"
   end
+end
 
-  # 5. Multiple interactions in one cassette replay in order
+# 5. Multiple interactions in one cassette replay in order
+def check_order(dir)
+  reel = SpinReel.new(cassette_dir: dir, record: :none)
   poll_resps = %w[pending running done].map do |state|
     "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: #{state.bytesize}\r\nConnection: close\r\n\r\n#{state}"
   end
@@ -189,8 +210,12 @@ Dir.mktmpdir("spin-reel-test-") do |dir|
     end
   end
   puts "ordered_replay=#{seen_states.join(",")} fourth=#{exhausted}"
+  port5
+end
 
-  # 6. :new_episodes replays existing and appends new, while :all overwrites
+# 6. :new_episodes replays existing and appends new, while :all overwrites
+def check_record_modes(dir, port5)
+  reel = SpinReel.new(cassette_dir: dir, record: :none)
   raw_extra = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nextra"
   srv6, port6, th6 = serve_once([raw_extra])
   reel.use_cassette("jobs/poll", record: :new_episodes) do
@@ -210,8 +235,14 @@ Dir.mktmpdir("spin-reel-test-") do |dir|
   th7.join
   srv7.close
   puts "all_count=#{JSON.parse(File.read(reel.cassette_path("jobs/poll")))["interactions"].length}"
+end
 
-  # 7. Matchers: :host, :path, :query (order-insensitive), :body mismatch, :headers mismatch
+# 7. Matchers: :host, :path, :query (order-insensitive), :body mismatch, :headers mismatch
+def check_matchers(dir, port1, port3)
+  reel = SpinReel.new(cassette_dir: dir, record: :none)
+  secret = SECRET
+  encoded_secret = ENCODED_SECRET
+  scrubbed_reel = scrubbing_reel(dir)
   raw_q = "HTTP/1.1 200 OK\r\nContent-Length: 7\r\nConnection: close\r\n\r\nmatched"
   srv8, port8, th8 = serve_once([raw_q])
   reel.use_cassette("search/query", record: :once) do
@@ -241,8 +272,11 @@ Dir.mktmpdir("spin-reel-test-") do |dir|
     end
   end
   puts "header_mismatch=#{header_miss.start_with?("SpinReel::UnhandledRequestError:")}"
+end
 
-  # 8. Nested cassettes, SpinTrap restoration, SpinTrap::Transport, and validation errors
+# 8. Nested cassettes, SpinTrap restoration, SpinTrap::Transport, and validation errors
+def check_nesting_and_errors(dir, port1, port2)
+  reel = SpinReel.new(cassette_dir: dir, record: :none)
   SpinTrap.reset!
   SpinTrap.stub_request(:get, "https://preexisting.test/ping").to_return(body: "from-trap")
   reel.use_cassette("stripe/charges", record: :none) do
@@ -307,24 +341,30 @@ Dir.mktmpdir("spin-reel-test-") do |dir|
     }]
   }))
   puts "bad_b64=#{refusal { reel.use_cassette("bad_b64") { nil } }.start_with?("SpinReel::CassetteFormatError:")}"
+end
 
-  # 9. Nearest-mismatch diagnostic diff in UnhandledRequestError
-  begin
-    reel.use_cassette("stripe/charges", record: :none, match_requests_on: %i[method uri body]) do
-      Net::HTTP.post(URI("http://127.0.0.1:#{port1}/v1/charges"), '{"amount":999}')
-    end
-    puts "diag_diff=missed"
-  rescue SpinReel::UnhandledRequestError => e
-    has_nearest = e.message.include?("Nearest unused interaction: POST http://127.0.0.1:#{port1}/v1/charges")
-    has_body_diff = e.message.include?("body: expected") && e.message.include?("999")
-    puts "diag_diff=nearest:#{has_nearest} body:#{has_body_diff}"
+# 9. Nearest-mismatch diagnostic diff in UnhandledRequestError
+def check_nearest_mismatch(dir, port1)
+  reel = SpinReel.new(cassette_dir: dir, record: :none)
+  reel.use_cassette("stripe/charges", record: :none, match_requests_on: %i[method uri body]) do
+    Net::HTTP.post(URI("http://127.0.0.1:#{port1}/v1/charges"), '{"amount":999}')
   end
+  puts "diag_diff=missed"
+rescue SpinReel::UnhandledRequestError => e
+  has_nearest = e.message.include?("Nearest unused interaction: POST http://127.0.0.1:#{port1}/v1/charges")
+  has_body_diff = e.message.include?("body: expected") && e.message.include?("999")
+  puts "diag_diff=nearest:#{has_nearest} body:#{has_body_diff}"
+end
 
-  # 10. Atomic write leaves no temp files behind
+# 10. Atomic write leaves no temp files behind
+def check_temporary_files(dir)
   leftover_tmps = Dir.glob(File.join(dir, "**", "*.tmp.*"))
   puts "atomic_no_tmps=#{leftover_tmps.empty?}"
+end
 
-  # 11. PUT, PATCH, DELETE, HEAD recording and replay
+# 11. PUT, PATCH, DELETE, HEAD recording and replay
+def check_verbs(dir)
+  reel = SpinReel.new(cassette_dir: dir, record: :none)
   verb_resps = [
     "HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\nput",
     "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\npatch",
@@ -352,14 +392,19 @@ Dir.mktmpdir("spin-reel-test-") do |dir|
       puts "verbs=#{r_put.body},#{r_patch.body},#{r_del.code},#{r_head.code}:#{r_head["x-head"]}"
     end
   end
+end
 
-  # 12. ParsedUri edge cases (IPv6, userinfo, fragment, empty path, placeholder)
+# 12. ParsedUri edge cases (IPv6, userinfo, fragment, empty path, placeholder)
+def check_parsed_uris
   u_ipv6 = SpinReel::ParsedUri.parse("http://user:pass@[::1]:8080/api/<TOKEN>?x=1#frag")
   u_bare = SpinReel::ParsedUri.parse("https://Example.COM")
   puts "parsed_ipv6=#{u_ipv6.host}|#{u_ipv6.path}|#{u_ipv6.query}"
   puts "parsed_bare=#{u_bare.host}|#{u_bare.path}|#{u_bare.query}"
+end
 
-  # 13. Reusable dispatcher across 20 sequential cassettes and 2-thread isolated replay
+# 13. Reusable dispatcher across 20 sequential cassettes and 2-thread isolated replay
+def check_threads(dir, port1, port2)
+  reel = SpinReel.new(cassette_dir: dir, record: :none)
   20.times do
     reel.use_cassette("assets/logo", record: :none) do
       res = Net::HTTP.get_response(URI("http://127.0.0.1:#{port2}/logo.png"))
@@ -379,25 +424,31 @@ Dir.mktmpdir("spin-reel-test-") do |dir|
     end
   end
   puts "concurrent_threads=#{t_a.value},#{t_b.value}"
+end
 
-  # 14. Compressed replies are unpacked, so the app can read them and secrets in them are found
+# 14. Compressed replies are unpacked, so the app can read them and secrets in them are found
+def check_compressed(dir)
   packed = ["1f8b08009987366b0003ab562ac9cf4ecd53b202d205c5a9c945a925864ab500bd3088b116000000"].pack("H*")
-  zip_reel = SpinReel.new(cassette_dir: dir, filter_sensitive: { "<TOKEN>" => "topsecret1", "<ODD>" => "a b/c\"d" })
-  srv14, port14, th14 = serve_once(["HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: #{packed.bytesize}\r\nConnection: close\r\n\r\n#{packed}".b])
-  zip_reel.use_cassette("zip/live", record: :once) { puts "gzip_live=#{Net::HTTP.get(URI("http://127.0.0.1:#{port14}/"))}" }
-  th14.join
-  srv14.close
-  zip_reel.use_cassette("zip/live") { puts "gzip_replay=#{Net::HTTP.get(URI("http://127.0.0.1:#{port14}/"))}" }
-
-  # 15. A secret stays out of errors and is found however it is escaped
-  leak = refusal { zip_reel.use_cassette("zip/live") { Net::HTTP.get(URI("http://127.0.0.1:#{port14}/x?key=topsecret1")) } }
+  reel = SpinReel.new(cassette_dir: dir, filter_sensitive: { "<TOKEN>" => "topsecret1" })
+  server, port, thread = serve_once(["HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: #{packed.bytesize}\r\nConnection: close\r\n\r\n#{packed}".b])
+  reel.use_cassette("zip/live", record: :once) { puts "gzip_live=#{Net::HTTP.get(URI("http://127.0.0.1:#{port}/"))}" }
+  thread.join
+  server.close
+  reel.use_cassette("zip/live") { puts "gzip_replay=#{Net::HTTP.get(URI("http://127.0.0.1:#{port}/"))}" }
+  leak = refusal { reel.use_cassette("zip/live") { Net::HTTP.get(URI("http://127.0.0.1:#{port}/x?key=topsecret1")) } }
   puts "error_leaks=#{leak.include?("topsecret1")} placeholder=#{leak.include?("key=<TOKEN>")}"
+end
+
+# 15. A secret is found however it is escaped
+def check_escapes
   scrubber = SpinReel::Scrubber.new(filter_sensitive: { "<ODD>" => "a b/c\"d" })
   ["a b/c\"d", "a+b%2Fc%22d", "a%20b%2Fc%22d", "a%20b%2fc%22d", "a b/c\\\"d", "a b\\/c\\\"d"].each { |text| puts "escaped=#{scrubber.scrub_string(text)}" }
+end
 
-  # 16. A cassette that ends first leaves the others on, and recording in one thread lets nothing out of another
-  srv16, port16, th16 = serve_once(["HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nreal"])
-  File.write(File.join(dir, "blank.json"), '{"format":"spin-reel/1","interactions":[]}')
+# 16. A cassette that ends first leaves the others on
+def check_cassettes_overlap(dir)
+  reel = SpinReel.new(cassette_dir: dir)
+  server, port, thread = serve_once(["HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nreal"])
   SpinTrap.disable!
   first_open = Queue.new
   second_open = Queue.new
@@ -414,14 +465,21 @@ Dir.mktmpdir("spin-reel-test-") do |dir|
     reel.use_cassette("blank") do
       second_open << true
       first_done.pop
-      refusal { Net::HTTP.get(URI("http://127.0.0.1:#{port16}/forbidden")) }.start_with?("SpinReel::UnhandledRequestError")
+      refusal { Net::HTTP.get(URI("http://127.0.0.1:#{port}/forbidden")) }.start_with?("SpinReel::UnhandledRequestError")
     end
   end
   puts "still_replaying=#{second.value}"
   first.join
   puts "trap_restored=#{SpinTrap.enabled?}"
   SpinTrap.enable!
+  thread.kill
+  server.close
+end
 
+# 17. Recording in one thread lets nothing out of another
+def check_recording_beside_others(dir)
+  reel = SpinReel.new(cassette_dir: dir)
+  server, port, thread = serve_once(["HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nreal"])
   slow = TCPServer.new("127.0.0.1", 0)
   asked = Queue.new
   answer = Queue.new
@@ -437,12 +495,33 @@ Dir.mktmpdir("spin-reel-test-") do |dir|
   end
   recording = Thread.new { reel.use_cassette("slow", record: :once) { Net::HTTP.get(URI("http://127.0.0.1:#{slow.addr[1]}/")) } }
   asked.pop
-  refused = refusal { reel.use_cassette("blank") { Net::HTTP.get(URI("http://127.0.0.1:#{port16}/forbidden")) } }
+  refused = refusal { reel.use_cassette("blank") { Net::HTTP.get(URI("http://127.0.0.1:#{port}/forbidden")) } }
   puts "blocked_while_recording=#{refused.start_with?("SpinReel::UnhandledRequestError")}"
   answer << true
   puts "recorded=#{recording.value}"
   slow_thread.join
   slow.close
-  th16.kill
-  srv16.close
+  thread.kill
+  server.close
+end
+
+Dir.mktmpdir("spin-reel-test-") do |dir|
+  port1 = check_record_and_replay(dir)
+  port2 = check_binary_bodies(dir)
+  port3 = check_scrubbing(dir)
+  check_unhandled_requests(dir)
+  port5 = check_order(dir)
+  check_record_modes(dir, port5)
+  check_matchers(dir, port1, port3)
+  check_nesting_and_errors(dir, port1, port2)
+  check_nearest_mismatch(dir, port1)
+  check_temporary_files(dir)
+  check_verbs(dir)
+  check_parsed_uris
+  check_threads(dir, port1, port2)
+  check_compressed(dir)
+  check_escapes
+  File.write(File.join(dir, "blank.json"), '{"format":"spin-reel/1","interactions":[]}')
+  check_cassettes_overlap(dir)
+  check_recording_beside_others(dir)
 end
